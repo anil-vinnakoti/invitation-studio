@@ -1,9 +1,15 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { initialInvitationData } from '@/data/defaultData';
 import { InvitationData } from '@/types/invitation';
 import { compileInvitationHtml } from '@/lib/templateCompiler';
+import {
+  clearDraftBrowserCache,
+  loadDraftFromBrowserCache,
+  saveDraftToBrowserCache,
+  StorageBackend,
+} from '@/lib/browserStorage';
 import { CoupleSection } from '@/components/editor/CoupleSection';
 import { ThemeSection } from '@/components/editor/ThemeSection';
 import { EventsSection } from '@/components/editor/EventsSection';
@@ -24,6 +30,8 @@ import {
   Globe,
   RotateCcw,
   Sparkles,
+  Check,
+  AlertCircle,
 } from 'lucide-react';
 
 const TABS = [
@@ -37,37 +45,140 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]['id'];
 
-const STORAGE_KEY = 'wedding_invitation_builder_data_v2';
+function isValidTabId(id: string | undefined): id is TabId {
+  return Boolean(id && TABS.some((t) => t.id === id));
+}
 
 export default function Home() {
-  const [data, setData] = useState<InvitationData>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (parsed.couple && parsed.couple.groomName !== 'Krupakar' && parsed.events) {
-            return parsed;
-          }
-        }
-      } catch (e) {
-        console.warn('Could not restore from localStorage', e);
-      }
-    }
-    return initialInvitationData;
-  });
+  const [data, setData] = useState<InvitationData>(initialInvitationData);
   const [activeTab, setActiveTab] = useState<TabId>('theme');
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
+  const [savedBackends, setSavedBackends] = useState<StorageBackend[]>([]);
   const [isVercelModalOpen, setIsVercelModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
-  // Auto-save to localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    } catch (e) {
-      console.warn('Storage quota warning', e);
+  const hasLoadedRef = useRef(false);
+  const hasUserEditedRef = useRef(false);
+  const pendingEarlyEditRef = useRef<Partial<InvitationData> | null>(null);
+  const latestStateRef = useRef<{ data: InvitationData; activeTab: TabId }>({
+    data: initialInvitationData,
+    activeTab: 'theme',
+  });
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasUnsavedChangesRef = useRef(false);
+
+  const flushSave = useCallback(async () => {
+    if (!hasLoadedRef.current) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
     }
-  }, [data]);
+    hasUnsavedChangesRef.current = false;
+    setSaveStatus('saving');
+    const result = await saveDraftToBrowserCache(
+      latestStateRef.current.data,
+      latestStateRef.current.activeTab
+    );
+    if (result.ok) {
+      setSavedBackends(result.backends);
+      setSaveStatus('saved');
+    } else {
+      setSaveStatus('error');
+    }
+  }, []);
+
+  // Load saved draft from Browser Cache API -> IndexedDB -> localStorage after hydration
+  useEffect(() => {
+    let cancelled = false;
+
+    async function hydrateFromCache() {
+      const loaded = await loadDraftFromBrowserCache();
+      if (cancelled) return;
+
+      if (loaded.envelope) {
+        const merged = pendingEarlyEditRef.current
+          ? { ...loaded.envelope.data, ...pendingEarlyEditRef.current }
+          : loaded.envelope.data;
+        setData(merged);
+        latestStateRef.current.data = merged;
+        if (isValidTabId(loaded.envelope.activeTab)) {
+          setActiveTab(loaded.envelope.activeTab);
+          latestStateRef.current.activeTab = loaded.envelope.activeTab;
+        }
+      }
+
+      hasLoadedRef.current = true;
+      setIsHydrated(true);
+
+      if (loaded.envelope && loaded.source !== 'cache-api') {
+        // Promote legacy/fallback draft into Browser Cache API + IndexedDB immediately
+        const res = await saveDraftToBrowserCache(
+          latestStateRef.current.data,
+          latestStateRef.current.activeTab,
+          loaded.envelope.updatedAt || Date.now()
+        );
+        if (!cancelled) {
+          setSavedBackends(res.backends);
+          setSaveStatus(res.ok ? 'saved' : 'error');
+        }
+      } else {
+        setSaveStatus('saved');
+      }
+    }
+
+    hydrateFromCache();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Auto-save to Browser Cache API, IndexedDB & localStorage whenever edits happen
+  useEffect(() => {
+    latestStateRef.current = { data, activeTab };
+    if (!isHydrated || !hasLoadedRef.current || !hasUserEditedRef.current) return;
+
+    hasUnsavedChangesRef.current = true;
+
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+    }
+
+    saveTimerRef.current = setTimeout(() => {
+      flushSave();
+    }, 150);
+
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, [data, activeTab, isHydrated, flushSave]);
+
+  // Ensure pending edits flush immediately when user refreshes, switches app, or closes tab
+  useEffect(() => {
+    const handleVisibilityOrHide = () => {
+      if (document.visibilityState === 'hidden' && hasUnsavedChangesRef.current) {
+        flushSave();
+      }
+    };
+    const handlePageHide = () => {
+      if (hasUnsavedChangesRef.current) {
+        flushSave();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrHide);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
+    };
+  }, [flushSave]);
 
   // Real-time HTML compilation
   const compiledHtml = useMemo(() => {
@@ -75,12 +186,31 @@ export default function Home() {
   }, [data]);
 
   const handleUpdate = (updated: Partial<InvitationData>) => {
+    hasUserEditedRef.current = true;
+    if (!hasLoadedRef.current) {
+      pendingEarlyEditRef.current = {
+        ...(pendingEarlyEditRef.current || {}),
+        ...updated,
+      };
+    }
+    setSaveStatus('saving');
     setData((prev) => ({ ...prev, ...updated }));
   };
 
-  const handleResetToDemo = () => {
+  const handleResetToDemo = async () => {
     if (confirm('Reset all fields to sample demo invitation? Any unsaved edits will be replaced.')) {
+      pendingEarlyEditRef.current = null;
+      hasUserEditedRef.current = false;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      hasUnsavedChangesRef.current = false;
+      latestStateRef.current.data = initialInvitationData;
       setData(initialInvitationData);
+      await clearDraftBrowserCache();
+      setSavedBackends([]);
+      setSaveStatus('saved');
     }
   };
 
@@ -154,8 +284,32 @@ HOW TO HOST YOUR INVITATION ONLINE (No Watermarks):
                 Live Creator
               </span>
             </h1>
-            <p className="text-[11px] text-gray-500 hidden sm:block">
-              Create and host interactive invitations
+            <p className="text-[11px] text-gray-500 hidden sm:flex items-center gap-2">
+              <span>Create and host interactive invitations</span>
+              {isHydrated && saveStatus === 'saved' && (
+                <span
+                  title={
+                    savedBackends.length > 0
+                      ? `Cached in: ${savedBackends.join(', ')}`
+                      : 'Saved in browser cache'
+                  }
+                  className="inline-flex items-center gap-0.5 text-[10px] font-medium text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200"
+                >
+                  <Check className="w-2.5 h-2.5" />
+                  Saved
+                </span>
+              )}
+              {saveStatus === 'saving' && (
+                <span className="text-[10px] font-medium text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                  Saving...
+                </span>
+              )}
+              {saveStatus === 'error' && (
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200">
+                  <AlertCircle className="w-2.5 h-2.5" />
+                  Storage blocked
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -220,7 +374,10 @@ HOW TO HOST YOUR INVITATION ONLINE (No Watermarks):
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    hasUserEditedRef.current = true;
+                    setActiveTab(tab.id);
+                  }}
                   className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition shrink-0 ${
                     isActive
                       ? 'bg-white text-rose-700 shadow-xs border border-gray-200'

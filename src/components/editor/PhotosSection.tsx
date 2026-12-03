@@ -30,6 +30,7 @@ export const PhotosSection: React.FC<Props> = ({ data, onChange }) => {
       console.error('Failed to optimize hero photo', err);
     } finally {
       setIsCompressing(false);
+      e.target.value = '';
     }
   };
 
@@ -54,6 +55,7 @@ export const PhotosSection: React.FC<Props> = ({ data, onChange }) => {
     } finally {
       setIsCompressing(false);
       setTargetSlotIndex(null);
+      e.target.value = '';
     }
   };
 
@@ -90,6 +92,7 @@ export const PhotosSection: React.FC<Props> = ({ data, onChange }) => {
       console.error('Failed to optimize gallery photos', err);
     } finally {
       setIsCompressing(false);
+      e.target.value = '';
     }
   };
 

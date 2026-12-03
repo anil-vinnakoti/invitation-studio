@@ -1,4 +1,4 @@
-import { ThemeColors } from '@/types/invitation';
+import { ThemeColors } from '../types/invitation';
 
 export const THEME_PRESETS: ThemeColors[] = [
   // Deep Regal & High-Contrast (Dark Mode Luxury)

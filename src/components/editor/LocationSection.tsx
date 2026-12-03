@@ -10,7 +10,7 @@ interface Props {
 
 export const LocationSection: React.FC<Props> = ({ data, onChange }) => {
   const currentMode = data.location.inputMode || 'paste';
-  const [pasteInput, setPasteInput] = useState(data.location.mapLinkUrl || data.location.mapQuery || '');
+  const pasteInput = data.location.mapLinkUrl || data.location.mapQuery || '';
   const [copiedNotification, setCopiedNotification] = useState(false);
 
   const updateLoc = (fields: Partial<InvitationData['location']>) => {
@@ -24,7 +24,6 @@ export const LocationSection: React.FC<Props> = ({ data, onChange }) => {
   };
 
   const handlePasteInputChange = (val: string) => {
-    setPasteInput(val);
     const trimmed = val.trim();
 
     // Check if it's a URL or contains google maps domain
@@ -48,14 +47,19 @@ export const LocationSection: React.FC<Props> = ({ data, onChange }) => {
         });
       }
     } else {
-      // It's an address text, door number, or venue name
+      // Keep raw string so spaces aren't eaten while typing, while clearing mapLinkUrl
+      const looksLikeUrlPrefix = /^https?:?/i.test(trimmed);
+      const nextMainVenue =
+        trimmed &&
+        !looksLikeUrlPrefix &&
+        (!data.location.mainVenue || data.location.mainVenue === 'Grand Palace Convention Hall')
+          ? trimmed.split(',')[0]?.trim() || trimmed
+          : data.location.mainVenue;
       updateLoc({
         mapLinkUrl: '',
-        mapQuery: trimmed,
+        mapQuery: val,
         copyAddressText: data.location.copyAddressText || trimmed,
-        mainVenue: data.location.mainVenue && data.location.mainVenue !== 'Grand Palace Convention Hall'
-          ? data.location.mainVenue
-          : trimmed.split(',')[0]?.trim() || trimmed,
+        mainVenue: nextMainVenue,
       });
     }
   };
@@ -83,7 +87,6 @@ export const LocationSection: React.FC<Props> = ({ data, onChange }) => {
       copyAddressText: res.fullAddress,
       mapLinkUrl: '',
     });
-    setPasteInput(res.query);
   };
 
   // Determine Google Maps test URL
@@ -196,7 +199,6 @@ export const LocationSection: React.FC<Props> = ({ data, onChange }) => {
                   <button
                     type="button"
                     onClick={() => {
-                      setPasteInput('');
                       updateLoc({ mapLinkUrl: '', mapQuery: '' });
                     }}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1"
@@ -257,7 +259,6 @@ export const LocationSection: React.FC<Props> = ({ data, onChange }) => {
                 required={true}
                 onChange={(val) => {
                   updateLoc({ mainVenue: val });
-                  setPasteInput(val);
                 }}
                 onSelect={handleAutocompleteSelect}
               />

@@ -1,6 +1,6 @@
-import { InvitationData } from '@/types/invitation';
+import { InvitationData } from '../types/invitation';
 import { THEME_PRESETS } from './themes';
-import { getNumberedPhotoPlaceholder } from '@/lib/placeholders';
+import { getNumberedPhotoPlaceholder } from '../lib/placeholders';
 
 export const initialInvitationData: InvitationData = {
   couple: {
